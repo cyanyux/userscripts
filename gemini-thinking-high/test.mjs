@@ -151,6 +151,7 @@ function harness({
   function wirePicker() {
     picker.click = () => {
       stats.pickerClicks++;
+      if (now < state.pickerReadyAt) return;
       if (state.ignoredPickerClicks > 0) {
         state.ignoredPickerClicks--;
         return;
@@ -306,7 +307,7 @@ test('selects Medium without clicking a model option', async () => {
   assert.equal(h.stats.mutedOpens, 1);
   assert.equal(h.stats.markedOpens, 1);
   assert.equal(h.marker(), null);
-  assert.equal(h.version(), '1.6.2');
+  assert.equal(h.version(), '1.6.3');
   assert.equal(h.autoStyleCount(), 0);
 });
 
@@ -858,6 +859,36 @@ test('recovers promptly when two picker clicks are ignored during startup', asyn
   assert.equal(h.stats.pickerClicks, 3);
   assert.equal(h.stats.mediumClicks.length, 1);
   assert.equal(h.autoStyleCount(), 0);
+});
+
+test('cold start recovers when a visible picker accepts clicks only after eight seconds', async () => {
+  const h = harness();
+  h.state.pickerReadyAt = 8000;
+  await h.advance(15_000);
+  assert.equal(h.isMedium(), true);
+  assert.equal(h.stats.mediumClicks.length, 1);
+  assert.equal(h.autoStyleCount(), 0);
+});
+
+test('late cold start retries do not follow navigation into a saved chat', async () => {
+  const h = harness({ hasNavigation: true });
+  h.state.pickerReadyAt = 8000;
+  await h.advance(2000);
+  assert.equal(h.stats.pickerClicks, 3);
+  h.location.navigate('/app/saved-chat');
+  await h.advance(15_000);
+  assert.equal(h.stats.pickerClicks, 3);
+  assert.equal(h.autoStyleCount(), 0);
+});
+
+test('a permanently unresponsive picker stops retrying and releases all masks', async () => {
+  const h = harness();
+  h.state.pickerReadyAt = Infinity;
+  await h.advance(30_000);
+  assert.equal(h.stats.pickerClicks, 7);
+  assert.equal(h.autoStyleCount(), 0);
+  await h.advance(60_000);
+  assert.equal(h.stats.pickerClicks, 7);
 });
 
 test('retries promptly if initialization resets Medium during menu cleanup', async () => {

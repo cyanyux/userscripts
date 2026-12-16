@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini — Fixed Thinking
 // @namespace    local.gemini.thinking-high
-// @version      1.6.2
+// @version      1.6.3
 // @description  Remember the thinking level for new chats and let Gemini restore existing conversations.
 // @match        https://gemini.google.com/*
 // @run-at       document-start
@@ -47,6 +47,9 @@
   let retryAt = 0;
   let wakeAt = 0;
   let wakeTimer;
+  // A rendered picker can ignore clicks until Gemini finishes initializing.
+  const OPEN_RETRY_DELAYS = [0, 0, 400, 1200, 2500, 5000];
+  let missedOpens = 0;
   let failures = 0;
   let draftPage = isDraftPage();
   let tabLevel = draftPage ? readLevel('sessionStorage') : undefined;
@@ -77,11 +80,12 @@
   const observer = new MutationObserver(records => {
     if (stopped || document.hidden) return;
     // A picker that becomes enabled again may have finished loading.
-    if (!run && failures && !button.matches(':disabled, [aria-disabled="true"]')
+    if (!run && (failures || missedOpens) && !button.matches(':disabled, [aria-disabled="true"]')
       && records.some(record => record.target === button && (
         (record.attributeName === 'disabled' && record.oldValue !== null)
         || (record.attributeName === 'aria-disabled' && record.oldValue === 'true')
       ))) {
+      missedOpens = 0;
       failures = 0;
       retryAt = 0;
     }
@@ -263,7 +267,7 @@
     const task = { button: target, url: location.href, cancelled: false, userOwnsMenu: false, surfaces: new Map() };
     run = task;
     const focus = document.activeElement;
-    let retrySoon = false;
+    let missedOpen = false;
     let confirmed = false;
     const selected = () => pickerLevel(label(target)) === level;
     const matchesLevel = item => item.getAttribute('role') === 'menuitemradio' && level.option.test(text(item));
@@ -380,7 +384,7 @@
           return target.getAttribute('aria-expanded') !== 'false' || visible(task.menu);
         }, 600);
         if (!opened || !canContinue()) {
-          retrySoon = !opened;
+          missedOpen = !opened;
           return;
         }
       }
@@ -438,11 +442,15 @@
         finally {
           if (valid()) {
             // Check after closing: startup can overwrite the just-confirmed level.
-            const applied = selected();
-            const quickRetry = retrySoon || (failures === 0 && confirmed);
-            failures = applied ? 0 : failures + 1;
-            if (applied || quickRetry) retryAt = 0;
-            else retryAt = Date.now() + (failures === 1 ? 400 : 5000);
+            if (selected()) {
+              missedOpens = failures = retryAt = 0;
+            } else if (missedOpen) {
+              const delay = OPEN_RETRY_DELAYS[missedOpens++];
+              retryAt = delay ? Date.now() + delay : 0;
+            } else {
+              failures++;
+              retryAt = failures === 1 && confirmed ? 0 : Date.now() + (failures === 1 ? 400 : 5000);
+            }
           }
           run = undefined;
           schedule();
@@ -495,13 +503,15 @@
     const nextKey = location.href + '\n' + currentLabel;
     if (nextKey !== key) {
       key = nextKey;
+      missedOpens = 0;
       failures = 0;
       retryAt = 0;
     }
     const deadline = Math.max(pauseUntil, retryAt);
-    const waiting = failures < 3 && Date.now() < deadline;
+    const exhausted = failures >= 3 || missedOpens > OPEN_RETRY_DELAYS.length;
+    const waiting = !exhausted && Date.now() < deadline;
     scheduleWake(waiting ? deadline : 0);
-    if (waiting || failures >= 3) return;
+    if (waiting || exhausted) return;
     if (enabled(button) && !popupOpen()) void setLevel(button, desiredLevel);
   }
 
@@ -540,7 +550,7 @@
   document.addEventListener('visibilitychange', visibilityChanged);
   navigation?.addEventListener('currententrychange', schedule);
   window[INSTANCE] = {
-    version: '1.6.2',
+    version: '1.6.3',
     stop() {
       stopped = true;
       if (run) {
